@@ -1,0 +1,7 @@
+# Use Python 3.9 with Google's matched legacy Coral TFLite runtime.
+# Install in a separate environment from the NumPy 2 runtime/training tools.
+--extra-index-url https://google-coral.github.io/py-repo/
+numpy>=1.23.5,<2
+opencv-python>=4.8,<4.12
+pyyaml>=6
+tflite-runtime==2.5.0.post1

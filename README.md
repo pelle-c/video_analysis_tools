@@ -23,23 +23,77 @@ python -m pip install -r requirements-yolo-training.txt
 
 ### `video_analyzer.py`
 
-Analyzes one MP4 file with a YOLO model. It reports detected object classes and can save one annotated image per detected class.
+Analyzes one MP4 file directly with a YOLO TFLite detection export, without importing Ultralytics or PyTorch. It reports detected object classes and can save one annotated image per detected class. Supports float and quantized exports on CPU, and `*edgetpu.tflite` models on Coral.
+
+Pass a folder as `video_path` to analyze every MP4 file directly inside it
+(including `.MP4` filenames), in filename order. Subfolders and other file types
+are skipped. Each video gets its own results and annotated images. Failed videos
+are reported and processing continues; the command exits with a nonzero status
+if any video fails or the folder contains no MP4 files.
+
+```bash
+.venv-coral39/bin/python video_analyzer.py raw/ --model runs/detect/train-2/weights/best_saved_model/best_full_integer_quant_edgetpu.tflite
+```
+
+For this script alone, install `python -m pip install -r requirements-tflite.txt`. The interpreter is loaded from `ai-edge-litert`, `tflite-runtime`, or TensorFlow, in that order on CPU. Coral prefers `tflite-runtime` and also needs the Edge TPU system runtime (`libedgetpu.so.1`) and a connected device. Use a runtime build compatible with your Python version and hardware.
+
+For Coral, use a separate Python 3.9 environment with Google's
+`tflite-runtime==2.5.0.post1`, NumPy 1.x, OpenCV below 4.12, and Edge TPU
+runtime 14. TFLite 2.14 with the older system delegate reproduced a native
+`SIGSEGV` while attaching the delegate. Downgrading NumPy alone does not fix
+that separate binary compatibility issue.
+
+```bash
+python3.9 -m venv .venv-coral39
+.venv-coral39/bin/python -m pip install -r requirements-coral.txt
+```
+
+On Linux x86-64, install the matched delegate locally without changing system libraries:
+
+```bash
+curl -fL https://github.com/google-coral/libedgetpu/releases/download/release-grouper/edgetpu_runtime_20221024.zip -o /tmp/edgetpu_runtime.zip
+unzip -p /tmp/edgetpu_runtime.zip edgetpu_runtime/libedgetpu/throttled/k8/libedgetpu.so.1.0 > .venv-coral39/lib/libedgetpu.so.1
+.venv-coral39/bin/python video_analyzer.py --self-test --model runs/detect/train-2/weights/best_saved_model/best_full_integer_quant_edgetpu.tflite
+```
+
+The analyzer prefers `lib/libedgetpu.so.1` inside its Python environment when
+present, otherwise it loads the system library. The above combination passed
+the `train-2` model self-test on the USB Coral. Compiler version 16 targets
+runtime version 14; the version numbers are different scales.
+
+Use `.venv-coral39/bin/python` for Coral video analysis as well. Keep the NumPy 2
+runtime and training requirements in `.venv`; installing them into `.venv-coral39`
+would replace the compatible dependencies. See [NumPy's ABI troubleshooting guide](https://numpy.org/doc/stable/user/troubleshooting-importerror.html).
+
+After analysis, it prints the elapsed time in seconds, including video opening, model loading, frame processing, and saving annotated images.
 
 Example:
 
 ```bash
-python video_analyzer.py /path/to/video.mp4 --model runs/detect/train-6/weights/best.pt --confidence 0.35 --min-object-hits 5 --imgsz 1280
+python video_analyzer.py /path/to/video.mp4 --model runs/detect/train-8/weights/best_saved_model/best_full_integer_quant.tflite --confidence 0.35 --min-object-hits 5
 ```
 
 Useful options:
 
 ```bash
---model yolov8s.pt
+--model runs/detect/train-8/weights/best_saved_model/best_float32.tflite
 --confidence 0.45
---imgsz 960
 --min-object-hits 5
 --annotated-dir annotated_objects
+--threads 4
+--iou 0.7
+--data dataset/data.yaml
 ```
+
+Input size is read from the model (960 × 960 for the current export). `--imgsz` optionally checks that size; changing it requires exporting a new model. Class names come from embedded `metadata.json` or a neighboring `metadata.yaml`; use `--data` to override them. The supported output is `[1, 4 + number_of_classes, number_of_predictions]` with normalized `xywh` boxes and class scores, as in the current YOLOv8/YOLO26 export. Export with `nms=False` and, for models with an end-to-end head, `end2end=False`. Other detection layouts, segmentation, and pose models are not supported.
+
+Test the selected model without a video:
+
+```bash
+python video_analyzer.py --self-test --model runs/detect/train-8/weights/best_saved_model/best_full_integer_quant.tflite
+```
+
+Interpreter and Coral API references: [LiteRT Interpreter](https://developers.google.com/edge/api/tflite/python/tf/lite/Interpreter), [Coral inference with Python](https://www.coral.withgoogle.com/docs/edgetpu/tflite-python/).
 
 ### `annotate_raw_videos.py`
 
@@ -212,7 +266,7 @@ All coordinates are normalized from `0` to `1`.
 Example training command:
 
 ```bash
-yolo detect train model=yolov8s.pt data=dataset/data.yaml epochs=50 imgsz=960 batch=1 workers=0 cache=False plots=False device=cpu
+yolo detect train model=yolov8n.pt data=dataset/data.yaml epochs=50 imgsz=960 batch=1 workers=0 cache=False plots=False device=cpu
 ```
 
 ## Process for training
@@ -224,8 +278,27 @@ yolo detect train model=yolov8s.pt data=dataset/data.yaml epochs=50 imgsz=960 ba
 - Extract jpeg images from the subfolder above `python extract_video_frames.py raw_second_check/animals`
 - For every extracted imaged, make a rectangle and choose class - ´python label_image_rectangle.py extracted_frames --class-id 2`
 - Move jpegs and txt-files into data_set-folders
-- Train... `yolo detect train model=yolov8s.pt data=dataset/data.yaml epochs=50 imgsz=960 batch=1 workers=0 cache=False plots=False device=cpu`
+- Train... `yolo detect train model=yolov8n.pt data=dataset/data.yaml epochs=50 batch=1 workers=0 cache=False plots=False device=cpu`
  
 ## Analyze video
 
 - `python video_analyzer.py raw/AHB14578D20FA_000004fe_20260415_014820.mp4 --model runs/detect/train-4/weights/best.pt --confidence 0.35 --min-object-hits 5 --imgsz 960`
+
+With Coral TPU
+- `python video_analyzer.py raw/AHB14578D20FA_000004fe_20260415_014820.mp4 --model runs/detect/train-8/weights/best_saved_model/best_full_integer_quant_edgetpu.tflite --confidence 0.35 --min-object-hits 5 --imgsz 960`
+
+Without Coral TPU, use the CPU TFLite export:
+- `python video_analyzer.py raw/AHB14578D20FA_000004fe_20260415_014820.mp4 --model runs/detect/train-8/weights/best_saved_model/best_full_integer_quant.tflite --confidence 0.35 --min-object-hits 5 --imgsz 960`
+
+If the Coral command fails with `Failed to load delegate from libedgetpu.so.1`, check the host runtime and USB device:
+
+```bash
+ldconfig -p | grep libedgetpu
+lsusb
+```
+
+For the USB Accelerator, install the Edge TPU runtime, unplug/replug the device, and make sure your user has permission to access it. A USB device shown as `1a6e:089a Global Unichip Corp.` usually means the Coral is physically visible but has not initialized into Edge TPU mode yet.
+
+
+## Export model to Coral TPU
+. `yolo export model=runs/detect/train-8/weights/best.pt format=edgetpu  data=dataset/data.yaml device=cpu`
